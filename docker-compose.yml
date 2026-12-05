@@ -1,0 +1,28 @@
+
+services:
+  infraview:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    container_name: infraview
+
+    restart: unless-stopped
+
+    ports:
+      - "3000:3000"
+
+    # Carregar variáveis do ambiente
+    env_file:
+      - .env
+
+    # Persistir o banco SQLite
+    volumes:
+      - infraview_data:/data
+
+    # Permitir operações ICMP (Ping)
+    cap_add:
+      - NET_RAW
+
+volumes:
+  infraview_data:

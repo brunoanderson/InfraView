@@ -1,0 +1,26 @@
+
+# Dependências locais
+node_modules
+
+# Git
+.git
+.gitignore
+
+# Segredos
+.env
+.env.*
+
+# Manter apenas o modelo de configuração
+!.env.example
+
+# Bancos locais
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+
+# Arquivos temporários
+npm-debug.log*
+.DS_Store
+.vscode
