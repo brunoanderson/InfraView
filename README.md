@@ -1,278 +1,493 @@
 # InfraView
 
-O InfraView é um painel de monitoramento, no estilo de um NOC, para os dispositivos de uma rede local:
-roteador, access points, câmeras, inversor solar, servidores e o que mais tiver IP.
+Painel NOC para monitorar os dispositivos de uma rede local: roteadores, access points, câmeras, inversores, servidores e qualquer equipamento com IP.
 
-Ele **verifica os dispositivos de verdade**, sozinho, a cada intervalo configurado, por **ping**, por
-**conexão TCP** numa porta ou por **requisição HTTP**. Com o resultado, mantém o status de cada um
-(online, atenção, offline ou pendente) e gera eventos e alertas automaticamente em três situações:
+- Verificação automática por *ping, **TCP* ou *HTTP*, em intervalo configurável.
+- Alertas de *queda, **latência alta* e *perda de pacotes*, resolvidos sozinhos quando o problema acaba.
+- Telas de visão geral, dispositivos, categorias, alertas, eventos e relatórios, e usuários.
+- Perfis *super admin, **admin* e *usuário*, com uma conta raiz protegida.
 
-- **queda**: o dispositivo não respondeu em várias verificações seguidas (3, por padrão);
-- **latência alta**: a média das últimas 3 medições passou do limite do dispositivo;
-- **perda de pacotes**: a perda nas últimas 3 verificações passou do limite do dispositivo.
+*Stack:* Node.js 22+, Express 5, SQLite (better-sqlite3), zod, JWT, bcryptjs, helmet, Docker.
 
-Quando o problema acaba, o evento é fechado e o alerta é resolvido, também automaticamente.
+## Subir em produção (Docker)
 
-Projeto 1.2 do IFPB. Grupo: Vinícius Ribeiro Maia, Bruno Anderson e Arthur Rodrigues.
-
-**Tecnologias:** Node.js, Express 5, SQLite com better-sqlite3, zod(validação)
-bcryptjs (hash de senha), jsonwebtoken (JWT), helmet e express-rate-limit. O front-end é
-HTML, CSS (Bootstrap) e JavaScript puro, servido pelo próprio Express a partir da pasta `public/`.
-
-## Instalação
-
-```bash
+bash
 git clone https://github.com/brunoanderson/InfraView
 cd InfraView
-npm install
-```
+cp .env.example .env        # edite JWT_SECRET, SEED_ADMIN_PASSWORD e CORS_ORIGIN
+docker compose up -d --build
 
-As versões mais novas do npm podem avisar que bloquearam o script de instalação do `better-sqlite3`
-("install scripts blocked"). Pode ignorar o aviso: o pacote já traz o módulo pronto para Windows,
-Linux e macOS, e o banco funciona sem esse script.
+
+Acesse http://localhost:3000 e entre com SEED_ADMIN_EMAIL e SEED_ADMIN_PASSWORD do .env.
+
+- Na primeira subida, o container cria o banco (tabelas, conta raiz e categorias). Nas seguintes, aplica só as migrations pendentes, mantendo os dados.
+- O banco fica no volume infraview_data e sobrevive à recriação do container.
+- O container roda sem root e com a permissão NET_RAW, necessária para o ping.
+- Dentro do container, 127.0.0.1 é o próprio container. Para monitorar a máquina hospedeira, use o IP dela na rede.
+
+bash
+docker compose logs -f infraview   # log
+docker compose down                # parar, mantendo o banco
+docker compose down -v             # parar e apagar o banco
+
+
+Para gerar um JWT_SECRET forte:
+
+bash
+node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+
+
+## Ambiente de testes
+
+Para validar mudanças antes de subir para produção, rode o InfraView direto na máquina com dispositivos simulados: um online, um offline, um lento e um que perde pacotes. Ele usa um banco próprio (./db/infraview.db), separado do volume de produção.
+
+bash
+npm install
+cp .env.example .env
+npm run demo
+
+
+- Os dispositivos simulados ficam nas portas 7010, 7011 e 7012, e mais um alvo fechado na porta 9.
+- Digite a e Enter para derrubar e religar os alvos e ver a queda e a recuperação. Ctrl+C encerra tudo.
+- Com MONITOR_INTERVAL_SECONDS=5 no .env, as mudanças aparecem em segundos.
+- O ambiente usa a porta 3000. Se o container estiver no ar na mesma máquina, pare com docker compose down antes, ou mude PORT no .env.
+
+Para desenvolver sem os dispositivos simulados, use npm run dev.
 
 ## Configuração (.env)
 
-As configurações ficam num arquivo `.env` na raiz do projeto. Ele **não vai para o Git**, porque
-guarda o segredo do JWT. Crie o seu a partir do modelo:
-
-```bash
-cp .env.example .env                  # Linux, macOS ou Git Bash
-Copy-Item .env.example .env           # PowerShell (Windows)
-```
-
-O `JWT_SECRET` do modelo serve para desenvolvimento e demonstração. Só é preciso trocá-lo ao publicar a
-aplicação: aí ele deve ser um segredo forte e privado, que não aparece em nenhum outro lugar. Este
-comando gera um:
-
-```bash
-node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
-```
-
-> A senha `Admin@123` do modelo é só para demonstração. Troque-a se o sistema for usado de verdade.
+| Variável | Padrão | Descrição |
+|---|---|---|
+| NODE_ENV | development | development, production ou test |
+| PORT | 3000 | Porta do servidor (no Docker, mantenha 3000) |
+| DATABASE_URL | ./db/infraview.db | Arquivo do banco SQLite |
+| JWT_SECRET | — | Segredo dos tokens, mínimo de 32 caracteres |
+| JWT_EXPIRES_IN | 8h | Validade do token |
+| CORS_ORIGIN | http://localhost:3000 | Origens aceitas, separadas por vírgula |
+| SEED_ADMIN_NAME / _EMAIL / _PASSWORD | — | Dados da conta raiz criada com o banco |
+| MONITOR_ENABLED | true | Liga o monitoramento automático |
+| MONITOR_INTERVAL_SECONDS | 30 | Intervalo entre verificações (5 a 3600) |
+| MONITOR_TIMEOUT_MS | 2000 | Tempo máximo de cada verificação |
+| MONITOR_FAILURE_THRESHOLD | 3 | Falhas seguidas até marcar offline |
 
 ## Banco de dados
 
-O banco é um arquivo SQLite. Para criá-lo do zero (com as tabelas, o super admin raiz e as categorias):
-
-```bash
-npm run db:reset          # uso real: sem nenhum dispositivo
-npm run db:reset:demo     # demonstração: com 6 dispositivos de teste
-```
-
-O `db:reset` **apaga o banco atual** e o recria. Pare o servidor antes: no Windows, o arquivo fica
-bloqueado enquanto o servidor está aberto.
-
-Outros comandos do banco:
-
 | Comando | O que faz |
 |---|---|
-| `npm run db:migrate` | Aplica só as migrations que faltam (`db/migrations/*.sql`), sem apagar dados |
-| `npm run db:seed` | Apaga os dados e insere o super admin raiz e as categorias de novo |
-| `npm run db:seed:demo` | O mesmo, mais os 6 dispositivos de demonstração |
+| npm run db:migrate | Aplica as migrations pendentes, mantendo os dados |
+| npm run db:reset | Apaga e recria o banco com a conta raiz e as categorias |
+| npm run db:reset:demo | O mesmo, com os dispositivos simulados |
 
-As migrations ficam em `db/migrations` e são aplicadas em ordem. A `004_super_admin.sql` cria os três
-perfis e a conta raiz: recria a tabela `users` preservando os dados (o perfil passa a aceitar
-`superadmin` e entra a coluna `is_root`, com um índice único que permite no máximo uma raiz) e, num
-banco que já existia, transforma o admin mais antigo no super admin raiz. Para atualizar um banco
-criado antes dela sem perder nada, pare o servidor e rode `npm run db:migrate`.
+db:reset apaga todos os dados. Pare o servidor antes de rodar. Se a API responder 503 DATABASE_OUTDATED, rode npm run db:migrate.
 
-Se o servidor subir sem o banco, ele continua no ar, mas a API responde `503` com a dica de rodar
-`npm run db:reset`. Depois de criar o banco, não precisa reiniciar o servidor.
+## Perfis de acesso
 
-## Como rodar
+| Perfil | Pode |
+|---|---|
+| Super admin | Tudo, inclusive gerenciar usuários |
+| Admin | Criar, editar, pausar e excluir dispositivos; reconhecer alertas |
+| Usuário | Só leitura |
 
-```bash
-cp .env.example # para utilizar as variaveis
-docker-compose up -d  #para subir o container em background
-```
+- A *conta raiz* não pode ser alterada nem excluída; só ela troca a própria senha.
+- O cadastro público sempre cria *usuário*.
+- Mudanças de perfil valem na hora, porque o perfil é lido do banco a cada requisição.
+- O login aceita 10 tentativas erradas a cada 15 minutos por IP.
 
-Abra **http://localhost:3000** (ou a porta definida em `PORT`).
+## Monitorando dispositivos
 
-Depois de atualizar o código de um projeto que já tinha banco, rode `npm run db:migrate` com o servidor
-parado: ele aplica só as migrations que faltam, sem apagar dados. Se esquecer, a API avisa: o
-`/api/health` e as demais rotas respondem `503 DATABASE_OUTDATED`, com essa mesma dica.
+| Tipo | Como verifica | Quando usar |
+|---|---|---|
+| ping | ICMP | Padrão |
+| tcp | Conexão numa porta | Equipamento que bloqueia ping (ex.: 443, 554) |
+| http | GET em http://host:porta/ | Detectar servidor lento |
 
-Para rodar em produção, coloque `NODE_ENV=production` no `.env`, ajuste o `CORS_ORIGIN` para o
-endereço real do site e use `npm start`.
+Cada dispositivo tem limite de latência e de perda; passar de um deles coloca o dispositivo em atenção. A queda é confirmada após 3 falhas seguidas.
 
 ## Testes
 
-```bash
+bash
 npm test
-npm run verificar
-```
 
-O `npm run verificar` mostra o total de testes, quantos passaram e quantos falharam. Se algum falhar,
-ele mostra a saída completa e sai com código 1.
 
-Os testes não usam o `.env` nem o banco do projeto: cada arquivo de teste cria um banco em memória.
+Os testes usam um banco em memória e não tocam no .env nem no banco local.
 
-## Demonstração
+## Checklist de produção
 
-A demonstração usa 6 dispositivos que rodam **no próprio computador**. Assim ela funciona em qualquer
-rede, até sem internet, e nada é simulado: o monitor mede tudo de verdade.
+- [ ] Trocar JWT_SECRET e SEED_ADMIN_PASSWORD do .env.example.
+- [ ] Definir CORS_ORIGIN com o endereço real.
+- [ ] Atrás de proxy reverso, configurar trust proxy para o limite de login funcionar por IP real.
+- [ ] Saber que um token continua válido até expirar, mesmo após troca de senha.
 
-| Dispositivo | Verificação | O que acontece |
-|---|---|---|
-| GW-LOCAL | ping em `127.0.0.1` | Sempre online. É o gateway mostrado no dashboard. |
-| INFRAVIEW-API | tcp em `localhost`, na porta `PORT` | A própria API: online enquanto o servidor roda. |
-| CAM-DEMO | tcp em `127.0.0.1:7010` | Online enquanto o alvo de demonstração roda. |
-| INVERSOR-DEMO | http em `127.0.0.1:7011` | O alvo responde em cerca de 350 ms, acima do limite de 200 ms: fica em **atenção por latência alta**. |
-| REDE-INSTAVEL-DEMO | http em `127.0.0.1:7012` | O alvo derruba 2 de cada 5 requisições (40%), acima do limite de 20%: fica em **atenção por perda de pacotes**. |
-| NAS-FORA | tcp em `127.0.0.1:9` | Porta fechada: cai depois de 3 verificações e gera um alerta crítico. |
+## Referência da API
 
-O "alvo de demonstração" (`demo/alvo.js`) são três servidores pequenos, nas portas **7010**, **7011**
-e **7012**.
+### Arquitetura
 
-**Sobre o intervalo:** uma queda só é confirmada depois de 3 verificações com falha. Com
-`MONITOR_INTERVAL_SECONDS=30` (o padrão), isso leva cerca de 1,5 minuto; com `5`, cerca de 15 s.
+As requisições passam por rota, controller, service e model. Os controllers chamam só services, e só os models acessam o banco, com SQL puro. A validação de entrada usa zod, e todos os erros passam por um tratador central.
 
-### Jeito rápido: um terminal só
+### Login
 
-```bash
-npm run demo
-```
+POST /api/auth/login com email e password devolve 200:
 
-Esse comando:
+json
+{
+  "user": { "id": 1, "name": "Administrador", "email": "admin@infraview.local",
+            "role": "superadmin", "isRoot": true, "createdAt": "2026-11-25T09:33:42.178Z" },
+  "token": "eyJhbGciOiJIUzI1NiIs..."
+}
 
-1. confere se as portas estão livres (a `PORT` do servidor e as 7010, 7011 e 7012). Se alguma estiver
-   ocupada, avisa qual é e para sem mexer no banco;
-2. recria o banco com os dados de demonstração (o mesmo que `npm run db:reset:demo`);
-3. sobe o alvo de demonstração e o servidor (com o nodemon, como no `npm run dev`).
 
-Com ele rodando, no mesmo terminal:
+Envie o token no cabeçalho Authorization: Bearer <token>. Ele carrega só o id do usuário; o perfil é sempre lido do banco.
 
-- **`a` + Enter** derruba o alvo. Depois de 3 verificações, CAM-DEMO, INVERSOR-DEMO e
-  REDE-INSTAVEL-DEMO ficam offline e os alertas de queda aparecem. Digite `a` + Enter de novo para
-  religar o alvo: na verificação seguinte os dispositivos voltam e os alertas são resolvidos.
-- **Ctrl+C** encerra tudo, inclusive os processos filhos. No Windows, o `npm` ainda pergunta
-  "Deseja finalizar o arquivo em lotes (S/N)?". Os processos já foram encerrados nesse ponto, então
-  tanto faz a resposta.
+### Rotas
 
-### Jeito manual: dois terminais
+Todas ficam sob /api. "Autenticado" vale para os três perfis; "Admin" vale para admin e super admin.
 
-```bash
-npm run db:reset:demo     # 1. com o servidor parado
-npm run dev               # 2. terminal 1: o servidor
-npm run demo:alvo         # 3. terminal 2: o alvo de demonstração
-```
+| Método | Rota | Acesso | O que faz |
+|---|---|---|---|
+| GET | /api/health | Público | Estado da API e do banco |
+| POST | /api/auth/register | Público (limite de tentativas) | Cadastro; sempre cria perfil usuário |
+| POST | /api/auth/login | Público (limite de tentativas) | Login; devolve o token |
+| GET | /api/auth/me | Autenticado | Dados do usuário logado |
+| GET | /api/devices | Autenticado | Lista os dispositivos, com filtros |
+| GET | /api/devices/measurements | Autenticado | Histórico recente de latência de todos os dispositivos |
+| GET | /api/devices/:id | Autenticado | Detalhe de um dispositivo |
+| GET | /api/devices/:id/measurements | Autenticado | Histórico de verificações de um dispositivo |
+| POST | /api/devices | Admin | Cadastra um dispositivo |
+| PUT | /api/devices/:id | Admin | Edita, pausa ou retoma um dispositivo |
+| DELETE | /api/devices/:id | Admin | Exclui um dispositivo |
+| POST | /api/devices/:id/check | Admin | Verifica o dispositivo na hora |
+| GET | /api/categories | Autenticado | Lista as categorias |
+| GET | /api/events | Autenticado | Eventos (quedas, latência, perda), com filtros |
+| GET | /api/alerts | Autenticado | Alertas, com filtros e contagens |
+| PATCH | /api/alerts/:id/ack | Admin | Reconhece um alerta |
+| GET | /api/dashboard/summary | Autenticado | Números da visão geral |
+| GET | /api/monitor/status | Autenticado | Estado do monitor (última e próxima rodada) |
+| GET | /api/users | Super admin | Lista os usuários |
+| POST | /api/users | Super admin | Cria um usuário com qualquer perfil |
+| PATCH | /api/users/:id | Super admin | Edita nome, e-mail, perfil ou senha |
+| DELETE | /api/users/:id | Super admin | Exclui um usuário |
 
-Aqui, o Ctrl+C no terminal 2 derruba o alvo (para mostrar as quedas). Rodar `npm run demo:alvo` de
-novo faz os dispositivos voltarem.
+### Senhas e limite de tentativas
 
-## Monitorar a rede de verdade
+- *Senha:* de 8 a 72 caracteres, com pelo menos uma letra e um número.
+- *Login:* só as tentativas erradas contam, 10 a cada 15 minutos por IP.
+- *Cadastro:* todas as requisições contam, 10 a cada 15 minutos por IP.
+- Os dois limites têm contadores separados e respondem 429 quando estouram.
 
-1. Crie o banco sem os dispositivos de demonstração: `npm run db:reset`.
-2. Rode `npm start` (ou `npm run dev`) e entre com o super admin raiz.
-3. Na tela **Rede**, clique em **Novo dispositivo** e preencha:
-   - **host**: o IP (ex.: `192.168.0.1`) ou o nome do aparelho na rede (ex.: `roteador.lan`);
-   - **tipo de verificação**:
-     - `ping`: o padrão, e não usa porta;
-     - `tcp`: tenta conectar numa porta. Use quando o aparelho bloqueia ping (o Firewall do Windows
-       bloqueia por padrão). Exemplos: 80 ou 443 na interface web de um roteador, 554 numa câmera
-       com RTSP;
-     - `http`: faz um GET em `http://host:porta/`. É o único que percebe um servidor lento;
-   - **limite de latência** (ms) e **limite de perda** (%): a partir deles o dispositivo fica em
-     atenção;
-   - **categoria**, e se ele é o **gateway** da rede (o dashboard mostra a disponibilidade dele nas últimas 24 horas).
-4. Ao salvar, o dispositivo é verificado na hora. Depois disso, o monitor o verifica a cada
-   `MONITOR_INTERVAL_SECONDS`.
-
-Na mesma tela dá para editar, pausar ou retomar o monitoramento, verificar um dispositivo na hora e
-excluí-lo. Algumas portas (por exemplo 22, 25 e 554) o Node não deixa usar na verificação `http`.
-Para elas, use a `tcp`.
-
-## Usuários e perfis
-
-| Perfil (na API) | Na tela | O que pode fazer |
-|---|---|---|
-| `superadmin` | Super admin | Tudo o que o admin faz, mais gerenciar os usuários na tela **Usuários** |
-| `admin` | Admin | Cadastrar, editar, pausar e excluir dispositivos, pedir "verificar agora" e reconhecer alertas |
-| `viewer` | Usuário | Só consultar e buscar: dashboard, rede, alertas e relatórios |
-
-Todos os perfis veem as mesmas telas de consulta. O que muda é o que cada um pode alterar.
-
-**Conta raiz.** O `db:reset` (ou `db:seed`) cria um super admin especial, a conta raiz, com o
-`SEED_ADMIN_EMAIL` e a `SEED_ADMIN_PASSWORD` do `.env` (no modelo: `admin@infraview.local` /
-`Admin@123`). Ela é imune: ninguém a edita, rebaixa ou exclui, nem ela mesma. A única alteração
-permitida é a senha, e só a própria raiz troca a senha dela. Existe sempre exatamente uma raiz, e a
-API nunca cria nem promove outra: o campo `is_root` não é aceito em nenhuma requisição.
-
-**Super admins criados.** Qualquer super admin (a raiz ou um criado por ela) cria contas com qualquer
-um dos três perfis e gerencia as demais contas, inclusive outros super admins criados: edita nome,
-e-mail e perfil, redefine a senha e exclui. A única conta fora do alcance é a raiz.
-
-**Própria conta.** Ninguém rebaixa nem exclui a própria conta. Nome, e-mail e senha da própria conta
-podem ser alterados normalmente.
-
-**Cadastro público.** Para criar uma conta com o perfil Usuário, abra
-**http://localhost:3000/cadastro.html** (ou clique em "Cadastre-se" na tela de login). Toda conta criada
-por essa tela nasce como `viewer`: mesmo que alguém envie `"role": "admin"` para a API, o campo é ignorado.
-
-Quando uma regra é quebrada, a API responde:
+### Regras de usuários
 
 | Situação | Resposta |
 |---|---|
-| Alterar nome, e-mail ou perfil da raiz | `409` "A conta do super admin raiz só permite trocar a senha." |
-| Excluir a raiz | `409` "A conta do super admin raiz não pode ser excluída." |
-| Outro super admin trocar a senha da raiz | `403` "Só o próprio super admin raiz pode trocar a senha dessa conta." |
-| Rebaixar ou excluir a própria conta | `409` "Você não pode rebaixar/excluir a sua própria conta." |
-| Admin ou Usuário em qualquer rota de usuários | `403` |
+| Alterar nome, e-mail ou perfil da conta raiz | 409 |
+| Excluir a conta raiz | 409 |
+| Outro super admin trocar a senha da raiz | 403 |
+| Rebaixar ou excluir a própria conta | 409 |
+| Admin ou usuário em qualquer rota de usuários | 403 |
+| Usuário excluído usando um token antigo | 401 |
+| Enviar role no cadastro público ou is_root em qualquer rota | ignorado ou rejeitado |
 
-As mudanças valem na hora: a cada requisição a API relê o usuário no banco, então quem foi excluído
-recebe `401` e quem foi rebaixado passa a receber `403` nas ações que perdeu, mesmo com o token antigo.
-Os alertas reconhecidos por um usuário excluído continuam registrados, como "usuário removido".
-
-A senha precisa ter de 8 a 72 caracteres, com pelo menos uma letra e um número. O login e o cadastro têm um limite de 10
-tentativas a cada 15 minutos por IP, e a partir daí a API responde `429`. No login, só as tentativas
-que falham contam: quem acerta a senha não gasta o limite. No cadastro, toda requisição conta, para
-ninguém criar contas em massa. Os dois têm contadores separados.
+Alertas reconhecidos por um usuário excluído continuam no histórico como "usuário removido".
 
 ### Formato dos erros
 
-Todo erro tem o mesmo formato:
+json
+{ "error": { "code": "VALIDATION_ERROR", "message": "...", "details": [ { "field": "host", "message": "..." } ] } }
 
-```json
-{ "error": { "code": "VALIDATION_ERROR", "message": "Dados inválidos. Verifique os campos destacados.",
-             "details": [ { "field": "host", "message": "Informe o host (IP ou nome)." } ] } }
-```
 
-O campo `details` só aparece nos erros de validação e em alguns conflitos.
+details aparece só em erros de validação e em alguns conflitos. Stack trace e mensagens do SQLite ficam só no log do servidor. O corpo da requisição é limitado a 10 KB.
 
 | Status | Códigos |
 |---|---|
-| 400 | `VALIDATION_ERROR`, `INVALID_JSON`, `BAD_REQUEST` |
-| 401 | `UNAUTHORIZED`, `INVALID_CREDENTIALS`, `TOKEN_EXPIRED`, `INVALID_TOKEN` |
-| 403 | `FORBIDDEN` (o perfil não permite a ação, ex.: Usuário cadastrando dispositivo ou Admin gerenciando usuários) |
-| 404 | `NOT_FOUND` |
-| 409 | `CONFLICT` (e-mail ou nome repetido, alerta já reconhecido, alteração da conta raiz...) |
-| 413 | `PAYLOAD_TOO_LARGE` (o corpo passou de 10 KB) |
-| 429 | `TOO_MANY_REQUESTS` |
-| 500 | `INTERNAL_ERROR` |
-| 503 | `DATABASE_UNAVAILABLE` (banco ausente ou sem tabelas: `npm run db:reset`), `DATABASE_OUTDATED` (migration pendente: `npm run db:migrate`) |
+| 400 | VALIDATION_ERROR, INVALID_JSON, BAD_REQUEST |
+| 401 | UNAUTHORIZED, INVALID_CREDENTIALS, TOKEN_EXPIRED, INVALID_TOKEN |
+| 403 | FORBIDDEN |
+| 404 | NOT_FOUND |
+| 409 | CONFLICT (e-mail ou nome repetido, alerta já reconhecido, alteração da conta raiz) |
+| 413 | PAYLOAD_TOO_LARGE |
+| 429 | TOO_MANY_REQUESTS |
+| 500 | INTERNAL_ERROR |
+| 503 | DATABASE_UNAVAILABLE (banco ausente; rode npm run db:reset) |
+| 503 | DATABASE_OUTDATED (migration pendente; rode npm run db:migrate) |
 
-Detalhes internos, como o stack trace ou as mensagens do SQLite, nunca vão na resposta. Eles ficam só
-no log do servidor.
+O GET /api/health verifica o banco e responde 503 DATABASE_OUTDATED enquanto houver migration pendente.
 
-### Exemplos de resposta
+## Equipe
 
-Respostas reais da API rodando com o banco de demonstração (`npm run db:reset:demo` e
-`npm run demo:alvo`).
+Vinícius Ribeiro Maia, Bruno Anderson e Arthur Rodrigues.
 
-`POST /api/auth/login` com `{ "email": "admin@infraview.local", "password": "Admin@123" }` → `200`
-(o token foi encurtado aqui):
 
-```json
-{
-  "user": {
-    "id": 1,
-    "name": "Administrador",
-    "email": "admin@infraview.local",
-    "role": "superadmin",
-    "isRoot": true,
-    "createdAt": "2026-11-25T09:33:42.178Z"
-  },
-  "token": "eyJhbGciOiJIUzI1NiIs..."
-}
-```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
