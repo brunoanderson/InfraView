@@ -83,8 +83,8 @@ Se o servidor subir sem o banco, ele continua no ar, mas a API responde `503` co
 ## Como rodar
 
 ```bash
-npm run dev
-npm start
+cp .env.example # para utilizar as variaveis
+docker-compose up -d  #para subir o container em background
 ```
 
 Abra **http://localhost:3000** (ou a porta definida em `PORT`).

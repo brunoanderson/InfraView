@@ -27,6 +27,9 @@ RUN npm ci --omit=dev
 # Copiar código-fonte
 COPY . .
 
+# Script de entrada: remove CRLF (arquivo salvo no Windows) e dá permissão de execução
+RUN sed -i 's/\r$//' docker-entrypoint.sh && chmod +x docker-entrypoint.sh
+
 # Criar diretório do banco e ajustar permissões
 RUN mkdir -p /data && chown -R node:node /app /data
 
@@ -36,5 +39,6 @@ USER node
 # Porta da aplicação
 EXPOSE 3000
 
-# Iniciar servidor
+# Cria ou atualiza o banco e depois inicia o servidor
+ENTRYPOINT ["./docker-entrypoint.sh"]
 CMD ["npm", "start"]

@@ -15,6 +15,9 @@ services:
     # Carregar variáveis do ambiente
     env_file:
       - .env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: /data/infraview.db
 
     # Persistir o banco SQLite
     volumes:
