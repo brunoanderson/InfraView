@@ -13,8 +13,11 @@ Painel NOC para monitorar os dispositivos de uma rede local: roteadores, access 
 
 bash
 git clone https://github.com/brunoanderson/InfraView
+
 cd InfraView
+
 cp .env.example .env        # edite JWT_SECRET, SEED_ADMIN_PASSWORD e CORS_ORIGIN
+
 docker compose up -d --build
 
 
